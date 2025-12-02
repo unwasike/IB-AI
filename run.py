@@ -15,14 +15,54 @@ ANOMALIES_PATH = Path("anomalies.json")
 
 def call_llm(system_prompt: str, user_prompt: str) -> str:
     """
-    TODO: If you want to use an LLM to classify device types or owners,
-          write the code here to send a prompt to OpenAI (or any model).
-          If you don't want to call an LLM from Python, leave this as-is.
+    Sends a prompt to the OpenAI API for classification tasks.
+
+    NOTE: Requires the 'openai' library installed and OPENAI_API_KEY set 
+          in the environment.
+          
+    Raises:
+        Exception: If the API call fails or the environment is not set up.
     """
-    raise NotImplementedError("Fill in only if using an LLM in code.")
+    
+    # Initialize the client. It automatically uses the OPENAI_API_KEY environment variable.
+    try:
+        client = OpenAI(
+            # Optional: You can specify a different base URL if using a local model or a proxy
+        )
+    except Exception as e:
+        # Catch common setup errors like missing environment variable
+        raise Exception("OpenAI client initialization failed. Is the OPENAI_API_KEY set?") from e
+        
+    
+    # Define the model and parameters
+    MODEL = "gpt-4o-mini"
+    
+    try:
+        completion = client.chat.completions.create(
+            model=MODEL,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt}
+            ],
+            # Use temperature=0.0 for deterministic, objective classification tasks
+            temperature=0.0, 
+            # Max tokens is usually low for single-word/phrase classification
+            max_tokens=20 
+        )
+        
+        # Extract and return the LLM's response
+        # We expect a simple string response from the classification system prompt
+        response_text = completion.choices[0].message.content
+        return response_text.strip()
+        
+    except Exception as e:
+        print(f"ERROR: LLM API call failed with model {MODEL}. Details: {e}")
+        # In a real pipeline, you might want to retry or log this error differently
+        raise Exception(f"LLM API failed.") from e
 
 
 # Validate/clean IP
+# to do
 def ipv4_validate_and_normalize(ip_str):
     if ip_str is None:
         return (False, None, "missing")
@@ -74,26 +114,6 @@ def default_subnet(ip):
     return ""
 
 def validate_and_normalize_ip(ip_raw: str) -> Dict[str, Any]:
-    """
-    TODO: Clean the IP.
-        - Remove spaces
-        - Check if it's valid IPv4
-        - If valid: fix formatting (like 192.168.010.005 → 192.168.10.5)
-        - If invalid: mark ip_valid = False
-        - Optionally handle IPv6
-        - Create a reverse PTR string for valid IPv4 (optional)
-        - Add any problems to anomalies list
-
-    Return a dictionary with:
-        {
-            "ip": cleaned_ip_string,
-            "ip_valid": True/False,
-            "ip_version": "ipv4" or "ipv6" or None,
-            "subnet_cidr": something like "192.168.1.0/24" or None,
-            "reverse_ptr": something like "5.1.168.192.in-addr.arpa" or None,
-            "anomalies": [list of problems found]
-        }
-    """
 
     anomalies = []
 
@@ -103,8 +123,6 @@ def validate_and_normalize_ip(ip_raw: str) -> Dict[str, Any]:
 
     # fill this in
 
-
-    # TODO: Replace this dummy logic with real validation later.
     is_valid = False
     version = None
     subnet = None
@@ -337,6 +355,33 @@ def normalize_owner(owner_raw: str) -> Dict[str, Any]:
         
     # Deterministically guess a team from the text
     owner_team = guess_team_from_text(owner_clean)
+
+    if owner_team == "unknown" and owner_clean:
+        try:
+            system_prompt = "You are a data classification agent. Standardize team names to: platform, network, security, facilities, hr, finance, or unknown."
+            user_prompt = f"Classify the following raw owner text into one of the standard teams: '{owner_clean}'"
+            
+            llm_result = call_llm(system_prompt, user_prompt)
+            llm_team = llm_result.strip().lower()
+            
+            # match llm to one of our targets
+            if llm_team in ["platform", "network", "security", "facilities", "hr", "finance", "it"]:
+                owner_team = llm_team
+            else:
+                # LLM didn't return a useful category
+                anomalies.append({
+                    "field": "owner_team",
+                    "issue_type": "llm_ambiguous",
+                    "details": f"LLM returned non-standard classification: '{llm_team}'"
+                })
+                
+        except Exception as e:
+            # Log the failure to call the LLM
+            anomalies.append({
+                "field": "owner_team",
+                "issue_type": "llm_failure",
+                "details": f"Failed to call LLM API for owner '{owner_clean}'"
+            })
     
     # Anomaly if no email was found
     if not owner_email:
@@ -354,68 +399,154 @@ def normalize_owner(owner_raw: str) -> Dict[str, Any]:
     }
 
 # Classify device_type
-def classify_device_type(row: Dict[str, Any]) -> Dict[str, Any]: #change row to device_type: String
-    """
-    TODO:
-        - First check the given device_type column (trust if present)
-        - If empty:
-            * Look at hostname for clues: "printer", "router", "cam", "srv", "dns"
-            * Look at notes for clues
-        - If still unsure, optionally call an LLM for help
-        - Give a confidence score (1.0 if rule-based, lower if guessed)
+# Define the standard list of device types for both deterministic and LLM use
+STANDARD_DEVICE_TYPES = [
+    "server", "router", "switch", "firewall", 
+    "printer", "iot", "personal", "unknown"
+]
 
-    Return:
-        {
-            "device_type": something_like_"server"/"printer"/"iot"/"other",
-            "device_type_confidence": 0.0_to_1.0,
-            "anomalies": [...]
-        }
+def classify_device_type(row: Dict[str, Any]) -> Dict[str, Any]:
     """
-
+    1. Existing value (1.0 confidence)
+    2. Hostname/Notes keywords (0.9 confidence)
+    3. LLM Classification (0.6 confidence)
+    4. Default to 'unknown' (0.0 confidence)
+    """
+    
     anomalies = []
+    
     original_type = (row.get("device_type") or "").strip().lower()
     hostname = (row.get("hostname") or "").strip().lower()
     notes = (row.get("notes") or "").strip().lower()
+    
+    final_type = "unknown"
+    confidence = 0.0
 
-    # TODO: Replace with real rules later
-    if original_type:
+    # Existing values
+    if original_type and original_type in STANDARD_DEVICE_TYPES:
         return {
             "device_type": original_type,
             "device_type_confidence": 1.0,
             "anomalies": anomalies,
         }
+    
+    # Using keywords from hostname/notes
+    KEYWORD_MAPPINGS = {
+        "router": "router", "rtr": "router",
+        "switch": "switch", "sw": "switch",
+        "firewall": "firewall", "fw": "firewall", "security": "firewall",
+        "dns": "server", "dhcp": "server", "ipam": "server",
+        "srv": "server", "server": "server", "vm": "server", "host": "server",
+        "desktop": "personal", "laptop": "personal", "pc": "personal", "workstation": "personal",
+        "printer": "printer", "prt": "printer", "scanner": "printer",
+        "cam": "iot", "camera": "iot", "sensor": "iot", "thermostat": "iot", "access point": "iot", "ap-": "iot",
+    }
+    
+    found_clue = False
+    for keyword, device_type in KEYWORD_MAPPINGS.items():
+        # Search for keyword in hostname or notes
+        if re.search(re.escape(keyword), hostname) or re.search(re.escape(keyword), notes):
+            final_type = device_type
+            confidence = 0.9
+            found_clue = True
+            break
+            
+    # LLM Classification
+    if not found_clue and (hostname or notes or original_type):
+        try:
+            system_prompt = (
+                "You are an expert network device classifier. Your output MUST be one word "
+                f"from this list: {', '.join(STANDARD_DEVICE_TYPES)}. Analyze the context and provide the best fit."
+            )
+            user_prompt = f"Hostname: '{hostname}'. Notes: '{notes}'. Raw Type: '{original_type}'"
+            
+            llm_result = call_llm(system_prompt, user_prompt)
+            llm_type = llm_result.strip().lower()
 
-    # fallback
+            if llm_type in STANDARD_DEVICE_TYPES:
+                final_type = llm_type
+                confidence = 0.6
+            else:
+                anomalies.append({
+                    "field": "device_type",
+                    "issue_type": "llm_ambiguous",
+                    "details": f"LLM returned non-standard type: '{llm_type}' for raw data."
+                })
+                
+        except Exception:
+            anomalies.append({
+                "field": "device_type",
+                "issue_type": "llm_failure",
+                "details": "Failed to call LLM API for device type classification."
+            })
+            
+    # Anomaly if normalization was needed
+    if confidence < 1.0 and original_type:
+        anomalies.append({
+            "field": "device_type",
+            "issue_type": "normalization_needed",
+            "details": f"Raw type '{original_type}' required normalization/inference."
+        })
+
     return {
-        "device_type": "other",
-        "device_type_confidence": 0.0,
+        "device_type": final_type,
+        "device_type_confidence": confidence,
         "anomalies": anomalies,
     }
 
 # Normalize site
-def normalize_site(site_raw: str) -> Dict[str, Any]:
-    """
-    TODO:
-        - Clean up the site string
-        - Map variations (like 'BLR Campus', 'blr campus') to one standard name
-        - If you don't know what to map it to, leave the site as-is
-        - Add anomalies for unknown sites if you want
+# standard site mappings
+SITE_MAPPINGS = {
+    # APAC/India
+    "blr campus": "BLR-CAMPUS",
+    "blr": "BLR-CAMPUS",
+    "bangalore": "BLR-CAMPUS",
+    "mumbai office": "MUM-OFFICE",
+    
+    # North America
+    "sfo headquarters": "SFO-HQ",
+    "san francisco": "SFO-HQ",
+    "ny data center": "NYC-DC01",
+    "new york dc": "NYC-DC01",
+    
+    # EMEA
+    "london office": "LON-OFFICE",
+    "dublin": "DUB-TECH",
+    "dublin tech": "DUB-TECH",
+}
 
-    Return:
-        {
-            "site": cleaned_original_value,
-            "site_normalized": standard_form_or_empty,
-            "anomalies": [...]
-        }
-    """
+
+def normalize_site(site_raw: str) -> Dict[str, Any]:
 
     anomalies = []
 
     site_clean = (site_raw or "").strip()
     site_lower = site_clean.lower()
+    
+    site_normalized = "" 
 
-    # TODO: Replace with real mapping
-    site_normalized = site_clean
+    if not site_clean:
+        anomalies.append({
+            "field": "site",
+            "issue_type": "missing",
+            "details": "Site information is empty"
+        })
+        return {
+            "site": site_clean,
+            "site_normalized": site_normalized,
+            "anomalies": anomalies,
+        }
+
+
+    if site_lower in SITE_MAPPINGS:
+        site_normalized = SITE_MAPPINGS[site_lower]
+    else:
+        anomalies.append({
+            "field": "site",
+            "issue_type": "unknown_site",
+            "details": f"Raw site '{site_clean}' does not match any known standard site code."
+        })
+        
 
     return {
         "site": site_clean,
@@ -423,14 +554,9 @@ def normalize_site(site_raw: str) -> Dict[str, Any]:
         "anomalies": anomalies,
     }
 
-# Build final normalized row
-def build_normalized_row(raw_row: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    """
-    This function:
-        - Calls all the helpers above
-        - Combines all results into one clean row
-        - Collects all anomalies into a list
-    """
+
+# Compile final normalized row
+def compile_rows(raw_row: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
 
     all_anomalies = []
 
@@ -483,7 +609,7 @@ def build_normalized_row(raw_row: Dict[str, Any]) -> Tuple[Dict[str, Any], List[
         "site": site_info["site"],
         "site_normalized": site_info["site_normalized"],
 
-        # Optional explanation of what was done (you can ignore this)
+        # to do
         "normalization_steps": "",
     }
 
@@ -506,7 +632,7 @@ def main():
         reader = csv.DictReader(f)
 
         for raw_row in reader:
-            clean_row, anomalies = build_normalized_row(raw_row)
+            clean_row, anomalies = compile_rows(raw_row)
             all_rows_cleaned.append(clean_row)
             all_anomalies.extend(anomalies)
 
