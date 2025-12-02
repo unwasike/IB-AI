@@ -14,27 +14,14 @@ ANOMALIES_PATH = Path("anomalies.json")
 
 
 def call_llm(system_prompt: str, user_prompt: str) -> str:
-    """
-    Sends a prompt to the OpenAI API for classification tasks.
 
-    NOTE: Requires the 'openai' library installed and OPENAI_API_KEY set 
-          in the environment.
-          
-    Raises:
-        Exception: If the API call fails or the environment is not set up.
-    """
-    
-    # Initialize the client. It automatically uses the OPENAI_API_KEY environment variable.
+    # Uses the OPENAI_API_KEY environment variable.
     try:
         client = OpenAI(
-            # Optional: You can specify a different base URL if using a local model or a proxy
         )
     except Exception as e:
-        # Catch common setup errors like missing environment variable
         raise Exception("OpenAI client initialization failed. Is the OPENAI_API_KEY set?") from e
         
-    
-    # Define the model and parameters
     MODEL = "gpt-4o-mini"
     
     try:
@@ -44,20 +31,15 @@ def call_llm(system_prompt: str, user_prompt: str) -> str:
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt}
             ],
-            # Use temperature=0.0 for deterministic, objective classification tasks
             temperature=0.0, 
-            # Max tokens is usually low for single-word/phrase classification
             max_tokens=20 
         )
         
-        # Extract and return the LLM's response
-        # We expect a simple string response from the classification system prompt
         response_text = completion.choices[0].message.content
         return response_text.strip()
         
     except Exception as e:
         print(f"ERROR: LLM API call failed with model {MODEL}. Details: {e}")
-        # In a real pipeline, you might want to retry or log this error differently
         raise Exception(f"LLM API failed.") from e
 
 
